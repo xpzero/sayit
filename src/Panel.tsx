@@ -14,6 +14,13 @@ const BARS = 30;
 
 export default function Panel() {
   const [state, setState] = useState<PanelState>({ kind: "idle" });
+  // 复制按钮反馈态（2026-11-12）：idle=可点 / busy=写入中（禁用防连点）/ copied=已复制 ✓。
+  // 纯按钮级 UI 态，不过 panelState（面板状态机只管相位，反馈是动作结果）
+  const [copyUi, setCopyUi] = useState<"idle" | "busy" | "copied">("idle");
+  // 当前相位镜像：复制回调是异步的，回来时面板可能已翻篇（如已开新一轮听写）——
+  // 翻篇后反馈/收板一律不做（守卫与 waveActiveRef 同款形状）
+  const kindRef = useRef(state.kind);
+  kindRef.current = state.kind;
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoHide = useRef(5); // 面板自动收起秒数（启动时从配置读）
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -60,6 +67,7 @@ export default function Panel() {
           injected: e.payload.injected,
           reason: e.payload.reason,
         } as const;
+        setCopyUi("idle"); // 新结果事件即新一轮：复制按钮反馈态复位（防上一轮"已复制"冻结到下一轮）
         setState((prev) => nextState(prev, ev));
         // 注入成功：文字已落进用户光标处，面板即刻收起（判据与 nextState 共用一处）
         if (injectedOk(ev)) {
@@ -178,7 +186,8 @@ export default function Panel() {
   // 结果徽标键（纯函数，断言在 panelState.test.ts）：后端 reason → 徽标分支单一事实源
   const badge = state.kind === "result" && !state.error ? badgeKeyOf(state) : null;
 
-  // 立即收板（2026-11-11 用户拍板）：点完复制/去开启等动作按钮、或点到空白处即刻消失，
+  // 立即收板（2026-11-11 用户拍板；2026-11-12 修订：「复制」不再即点即收——等真实写入
+  // 完成亮「已复制 ✓」停 300ms 再收）。「去开启」等动作按钮、点到空白处仍即刻消失，
   // 不等 5s 自动收起。与 autoHide 定时器同款收尾（藏窗 + 状态复位，下次 show 首帧干净）
   const dismissPanel = () => {
     if (hideTimer.current) clearTimeout(hideTimer.current);
@@ -225,6 +234,21 @@ export default function Panel() {
             >
               去系统设置检查麦克风 →
             </button>
+          )}
+          {state.reason === "copy_fail" && (
+            <>
+              {/* 复制失败（2026-11-12 用户拍板）：不主动收板，指路历史页——文字已在那里 */}
+              <div className="pill-hint">这段话已保存在 设置 → 历史，可去那里复制</div>
+              <button
+                className="pill-btn"
+                onClick={() => {
+                  invoke("open_settings", { tab: "history" }).catch(() => {});
+                  dismissPanel();
+                }}
+              >
+                去历史复制 →
+              </button>
+            </>
           )}
           {state.reason === "accessibility" && (
             <button
@@ -280,14 +304,29 @@ export default function Panel() {
             )}
             <button
               className="pill-btn"
+              disabled={copyUi !== "idle"}
               onClick={() => {
-                // 收板与复制并行：NSPasteboard 写入可慢（富内容持有者），面板绝不等它——
-                // 隐藏立即发出，复制后台继续；失败由后端回弹面板亮错（copy_fail）
-                invoke("copy_text", { text: state.text ?? "" }).catch(() => {});
-                dismissPanel();
+                // 复制反馈契约（2026-11-12）：等真实写入完成（copy_text 返回）才亮
+                // 「已复制 ✓」，停 300ms 收板；失败不收板（后端 copy_fail 事件重绘
+                // 错误视图 + 去历史复制指路）。旧契约"收板与复制并行"（面板绝不等
+                // 剪贴板）就此作废——慢写场景面板多停片刻是诚实的干活态
+                if (copyUi !== "idle") return;
+                if (hideTimer.current) clearTimeout(hideTimer.current); // 收板时机自己接管，防 5s 定时器打断反馈
+                setCopyUi("busy");
+                invoke("copy_text", { text: state.text ?? "" })
+                  .then(() => {
+                    if (kindRef.current !== "result") return; // 反馈期面板已翻篇，静默
+                    setCopyUi("copied");
+                    setTimeout(() => {
+                      if (kindRef.current === "result") dismissPanel();
+                    }, 300);
+                  })
+                  .catch(() => {
+                    // 失败不收板：后端 copy_text 已 emit copy_fail 结果事件（错误视图接管）
+                  });
               }}
             >
-              复制
+              {copyUi === "copied" ? "已复制 ✓" : "复制"}
             </button>
           </div>
         </>

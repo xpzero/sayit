@@ -44,12 +44,24 @@ export function HistoryPane(p: {
                     <button
                       className="btn"
                       onClick={(ev) => {
+                        // React 派发完事件后 currentTarget 置 null，异步回调里必须用同步
+                        // 捕获的引用（旧代码在 then/catch 里读 ev.currentTarget——
+                        // 反馈从未活过，本次修根因）
+                        const btn = ev.currentTarget;
+                        btn.disabled = true;
                         invoke("copy_text", { text: h.text })
                           .then(() => {
-                            ev.currentTarget.textContent = "已复制 ✓";
+                            btn.textContent = "已复制 ✓";
                           })
                           .catch(() => {
-                            ev.currentTarget.textContent = "复制失败 ✗";
+                            btn.textContent = "复制失败";
+                          })
+                          .finally(() => {
+                            // 反馈停留 1.5s 后还原，避免永远停在"已复制"
+                            setTimeout(() => {
+                              btn.textContent = "复制";
+                              btn.disabled = false;
+                            }, 1500);
                           });
                       }}
                     >
