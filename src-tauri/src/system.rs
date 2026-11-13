@@ -22,8 +22,11 @@ pub fn suppress_app_nap() {
         let pi: *mut AnyObject = msg_send![pi_cls, processInfo];
         let nsreason: *mut AnyObject = msg_send![nsstring_cls, stringWithUTF8String: reason.as_ptr()];
         // NSActivityUserInitiatedAllowingIdleSystemSleep（NSProcessInfo.h：
-        // NSActivityUserInitiated = 0x00FFFFFF | IdleSystemSleep；去掉 IdleSystemSleep = 0x00FFFF00）
-        let activity: *mut core::ffi::c_void = msg_send![
+        // NSActivityUserInitiated = 0x00FFFFFF | IdleSystemSleep；去掉 IdleSystemSleep = 0x00FFFF00）。
+        // 返回类型必须声明为对象（@）：真实方法签名返回 NSActivity*，声明成裸指针（^v）
+        // 在 dev/debug 下被 objc2 的签名断言拦下直接 panic（2026-11-12 dev 启动踩雷；
+        // 打包 release 断言关闭故从未炸过）
+        let activity: *mut AnyObject = msg_send![
             pi,
             beginActivityWithOptions: 0x00FF_FF00u64
             reason: nsreason
@@ -31,7 +34,9 @@ pub fn suppress_app_nap() {
         if activity.is_null() {
             eprintln!("[nap] beginActivity 失败（App Nap 未抑制，面板可能偏慢）");
         } else {
-            std::mem::forget(activity); // end 即失效：进程生命周期持有，永不结束
+            // beginActivity 返回 +1 持有（ObjC 惯例）：永不 release/endActivity 即进程同寿持有。
+            // （指针是 Copy，mem::forget 对它是 no-op——真正的"持有"就是这对象永不释放）
+            let _ = activity;
             println!("[nap] App Nap 已抑制（允许系统正常睡眠）");
         }
     }
