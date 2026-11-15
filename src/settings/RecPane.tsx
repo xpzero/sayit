@@ -1,5 +1,6 @@
 // 识别页：权限体检条 + 识别方式（云端内联展开）+ 当前模型/引擎
 import { invoke } from "@tauri-apps/api/core";
+import { useState } from "react";
 import type { Config, EngineStatus, LibraryItem } from "../types";
 import { Ico } from "./brand";
 import type { Selftest } from "./Selftest";
@@ -8,6 +9,7 @@ export function RecPane(p: {
   config: Config;
   setProvider: (v: "local" | "openai_compatible") => void;
   setCloud: (patch: Partial<Config["stt"]["cloud"]>) => void;
+  setStt: (patch: Partial<Config["stt"]>) => void;
   engine: EngineStatus | null;
   defaultModel?: LibraryItem;
   setTab: (t: "model") => void;
@@ -17,7 +19,7 @@ export function RecPane(p: {
   micPerm: number | null; // 3 已授权 / 0 未询问 / 1、2 拒绝·受限 / null 查询失败
 }) {
   const { config, engine, defaultModel, setTab, selftest, setSelftest, axOk, micPerm,
-          setProvider, setCloud } = p;
+          setProvider, setCloud, setStt } = p;
   return (
     <>
           {/* 权限体检条：识别页顶部（默认落地页——进设置第一眼即见，权限是主功能的闸门）。
@@ -128,6 +130,33 @@ export function RecPane(p: {
             </label>
           </div>
 
+          {/* 识别结果清理（2026-11-12）：口癖词后处理开关 + 词表管理。默认表锁死在
+              stt/fillers.rs（单测守卫）；用户可在「更新词表」里接管全量清单（增删自由，
+              可恢复默认）；本地/云端都生效 */}
+          <div className="card top14">
+            <h3>{Ico.sliders} 识别结果清理</h3>
+            <div className="switch-row">
+              <label className="switch">
+                <input
+                  type="checkbox"
+                  checked={config.stt.cleanFillers}
+                  onChange={(e) => setStt({ cleanFillers: e.target.checked })}
+                />
+                <span className="track" aria-hidden="true" />
+              </label>
+              <div>
+                <b>清理口癖词（呃、嗯、哦…）</b>
+                <small>
+                  只删独立成段的语气词，不动正文（「好啊」「那个东西」不受影响）。本地与云端识别都生效。
+                </small>
+              </div>
+            </div>
+            <FillerListEditor
+              fillers={config.stt.fillers}
+              setStt={setStt}
+            />
+          </div>
+
           <div className="card top14">
             <h3>{Ico.cpu} 当前模型</h3>
             <div className="model-item single">
@@ -198,5 +227,104 @@ export function RecPane(p: {
             </div>
           )}
     </>
+  );
+}
+
+// 与 Rust 侧 DEFAULT_FILLERS 同步（源头在 src-tauri/src/stt/fillers.rs，单测锁着）；
+// 这里只用于展示与编辑预填，识别时以后端词表为准
+const DEFAULT_FILLERS = [
+  "呃", "嗯", "啊", "哦", "噢", "诶", "欸", "额", "恩", "哎", "唉", "呣", "唔", "嗯哼",
+  "um", "umm", "uh", "uhh", "er", "erm", "ah", "hmm", "hmmm", "mmm",
+];
+
+// 生效词表管理：平时只读展示（超长省略号）；点「更新词表」就地变可编辑，
+// 保存解析（顿号/逗号/空格分隔）后用户接管全量清单（fillers: Some）；
+// 已接管时可「恢复默认」回到代码默认表（fillers: null）
+function FillerListEditor(p: {
+  fillers: string[] | null;
+  setStt: (patch: Partial<Config["stt"]>) => void;
+}) {
+  const customized = p.fillers !== null;
+  const effective = p.fillers ?? DEFAULT_FILLERS;
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+
+  const startEdit = () => {
+    setDraft(effective.join("、"));
+    setEditing(true);
+  };
+  const save = () => {
+    const toks = Array.from(
+      new Set(
+        draft
+          .split(/[、，,\s]+/)
+          .map((t) => t.trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    );
+    p.setStt({ fillers: toks });
+    setEditing(false);
+  };
+
+  return (
+    <div className="field top10">
+      <label>生效词表（{customized ? "自定义" : "默认"}）</label>
+      {editing ? (
+        <>
+          <textarea
+            className="fillers-ta"
+            rows={5}
+            value={draft}
+            autoFocus
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              // 多行文本：Enter 换行（也是合法分隔符），⌘/Ctrl+Enter 保存，Esc 取消
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) save();
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setEditing(false);
+              }
+            }}
+          />
+          <div className="row-btns top6">
+            <button className="btn" onClick={save}>
+              保存
+            </button>
+            <button
+              className="btn"
+              onClick={() => {
+                setEditing(false);
+              }}
+            >
+              取消
+            </button>
+            {customized && (
+              <button
+                className="btn"
+                title="放弃自定义，回到内置默认表"
+                onClick={() => {
+                  p.setStt({ fillers: null });
+                  setEditing(false);
+                }}
+              >
+                恢复默认
+              </button>
+            )}
+          </div>
+          <p className="muted small-top">
+            用顿号/逗号/空格/换行分隔；⌘回车保存。清空保存 = 开关开着也不清理；删词（如删掉「呃」）后该词不再被清理。
+          </p>
+        </>
+      ) : (
+        <div className="row-flex">
+          <div className="list-view" title={effective.join("、")}>
+            {effective.length ? effective.join("、") : "（空）—— 不会清理任何词"}
+          </div>
+          <button className="btn" onClick={startEdit}>
+            更新词表
+          </button>
+        </div>
+      )}
+    </div>
   );
 }

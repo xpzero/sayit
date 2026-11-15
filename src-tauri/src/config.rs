@@ -25,6 +25,12 @@ pub struct SttConfig {
     pub provider: String, // "local" | "openai_compatible"
     pub local_model_id: Option<String>,
     pub cloud: CloudStt,
+    /// 清理口癖词（独立成段的呃/嗯/哦…，详见 stt/fillers.rs）——默认开；
+    /// 老配置无此字段时 serde default 按开处理
+    pub clean_fillers: bool,
+    /// 生效词表：None = 默认表（代码常量）；Some = 用户在设置页「更新词表」
+    /// 接管后的全量清单（空表 = 开关开着也不清理）
+    pub fillers: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,6 +101,8 @@ impl Default for SttConfig {
             // 不预选模型：新用户在模型库自己挑（竞品同理——首启引导下载，不静默给默认值）
             local_model_id: None,
             cloud: CloudStt::default(),
+            clean_fillers: true,
+            fillers: None,
         }
     }
 }

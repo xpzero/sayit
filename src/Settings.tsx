@@ -178,6 +178,10 @@ export default function Settings() {
   const setCloud = (patch: Partial<Config["stt"]["cloud"]>) =>
     update({ ...config, stt: { ...config.stt, cloud: { ...config.stt.cloud, ...patch } } });
 
+  // 识别配置的通用 patch（口癖词清理开关/追加词表等，2026-11-12）
+  const setStt = (patch: Partial<Config["stt"]>) =>
+    update({ ...config, stt: { ...config.stt, ...patch } });
+
   // ---------- 快捷键输入框 ----------
   // 捕获逻辑全在后端（CGEventTap：keydown 预览 / keyup 提交 / Fn、Menu 轮询兜底），
   // 前端只负责焦点开关、Esc 退出和事件展示。
@@ -255,6 +259,7 @@ export default function Settings() {
               config={config}
               setProvider={setProvider}
               setCloud={setCloud}
+              setStt={setStt}
               engine={engine}
               defaultModel={library.find((m) => m.id === config.stt.localModelId)}
               setTab={setTab}

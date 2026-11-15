@@ -12,6 +12,8 @@ export interface SttConfig {
   provider: "local" | "openai_compatible";
   localModelId: string | null;
   cloud: CloudStt;
+  cleanFillers: boolean; // 清理口癖词（默认开）
+  fillers: string[] | null; // 生效词表：null=默认表；数组=用户接管的全量清单
 }
 
 export interface EngineConfig {
