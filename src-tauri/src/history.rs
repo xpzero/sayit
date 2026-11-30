@@ -47,8 +47,16 @@ fn save_history_locked(list: &Vec<crate::state::HistoryEntry>, app: &AppHandle) 
     }
 }
 
+/// 纯核心：空白文本（识别出空串）不落历史（断言见 mod tests）
+fn is_blank(text: &str) -> bool {
+    text.trim().is_empty()
+}
+
 /// 记一条（deliver 调用）：内存倒序插入 + 整文件重写（100 条的小文件，不搞增量）
 pub(crate) fn record_history(app: &AppHandle, text: &str) {
+    if is_blank(text) {
+        return; // 空听写不产生空白条目
+    }
     let entry = crate::state::HistoryEntry {
         ts_ms: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -117,5 +125,13 @@ mod tests {
         assert_eq!(list.len(), 3);
         assert_eq!(list[0].text, "第四条");
         assert_eq!(list[2].text, "第二条", "最旧的被截掉");
+    }
+
+    #[test]
+    fn 空白文本不落历史() {
+        assert!(is_blank(""), "空串");
+        assert!(is_blank(" \n\t "), "纯空白");
+        assert!(!is_blank("嗯"), "单字不是空白");
+        assert!(!is_blank(" 你好 "), "带空格的真文本");
     }
 }

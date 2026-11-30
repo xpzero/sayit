@@ -73,8 +73,9 @@ pub enum Effect {
     /// cycle = 状态机接受 SttDone 时的周期号（唯一正确采样点——壳据此识别"交付迟到"：
     /// 交付完成时周期已翻篇 = 用户开了新一轮，面板事件须抑制而注入照常）
     Deliver { outcome: SttOutcome, cycle: u64 },
-    /// 周期已翻篇：迟到的识别结果丢弃（日志可查，不打扰用户）
-    DropLateResult,
+    /// 周期已翻篇：迟到的识别结果。面板/注入全抑制（不掰走新现场），但携带产出
+    /// 供壳写历史——“文字不丢”的兜底对齐 deliver 的“文字必交付”
+    DropLateResult { outcome: SttOutcome },
     /// 开麦失败：结果位报错
     FailOpen(String),
     /// 流已无主（中止后开麦线程才交货）：丢弃，不留状态不留文件
@@ -91,9 +92,9 @@ pub fn step(s: State, ev: &Event) -> (State, Vec<Effect>) {
     use Phase::*;
 
     // 通则：迟到的识别结果（周期已翻篇）在任何相位都直接丢弃，相位纹丝不动
-    if let Event::SttDone { cycle, .. } = ev {
+    if let Event::SttDone { cycle, outcome } = ev {
         if *cycle != s.cycle {
-            return (s, vec![DropLateResult]);
+            return (s, vec![DropLateResult { outcome: outcome.clone() }]);
         }
     }
 
@@ -289,18 +290,18 @@ mod tests {
 
         // Opening、Recording(未宣布)、Recording(已宣布)三个相位下送达，都不得被掰走
         let (after_opening, e) = step(s, &late);
-        assert_eq!(e, vec![Effect::DropLateResult]);
+        assert_eq!(e, vec![Effect::DropLateResult { outcome: SttOutcome::Text("旧文本".into()) }]);
         assert_eq!(after_opening.phase, Phase::Opening);
 
         let (s, _) = step(s, &Event::MicReady);
         let (after_rec, e) = step(s, &late);
-        assert_eq!(e, vec![Effect::DropLateResult]);
+        assert_eq!(e, vec![Effect::DropLateResult { outcome: SttOutcome::Text("旧文本".into()) }]);
         assert_eq!(after_rec.phase, Phase::Recording);
         assert!(!after_rec.announced); // 连"是否已宣布"都不受污染
 
         let (s, _) = step(s, &Event::Signal);
         let (after_announced, e) = step(s, &late);
-        assert_eq!(e, vec![Effect::DropLateResult]);
+        assert_eq!(e, vec![Effect::DropLateResult { outcome: SttOutcome::Text("旧文本".into()) }]);
         assert_eq!(after_announced.phase, Phase::Recording);
     }
 

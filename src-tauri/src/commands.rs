@@ -175,7 +175,13 @@ fn run_effects(
             }
             Effect::StopAndTranscribe { cycle } => stop_and_transcribe(app, cfg, cycle),
             Effect::Deliver { outcome, cycle } => crate::deliver::deliver(app, cfg, outcome, cycle),
-            Effect::DropLateResult => println!("[stt] 迟到的识别结果已丢弃（周期已翻篇）"),
+            Effect::DropLateResult { outcome } => {
+                // 迟到结果：面板/注入全抑制（保护新现场），但文字仍落历史——文字必交付
+                println!("[stt] 迟到的识别结果（周期已翻篇）：抑制面板与注入，仅落历史");
+                if let crate::dictation::SttOutcome::Text(text) = outcome {
+                    crate::history::record_history(app, &text);
+                }
+            }
             Effect::FailOpen(e) => {
                 eprintln!("[toggle] 开麦失败（已重试一次）：{e}");
                 let _ = app.emit("result", serde_json::json!({ "error": e }));
