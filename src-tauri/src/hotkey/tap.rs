@@ -1,7 +1,10 @@
 // CGEventTap：全局按键事件的统一入口（主动会话 tap：可吞键）
 // 取代 Carbon 全局快捷键注册与 20ms 轮询，一套逻辑处理：
 //   - 组合触发：keyDown 的 (flags, keycode) 与匹配集比对
-//   - Fn 触发/录入：flagsChanged（keycode 63 + SecondaryFn 位）
+//   - Fn 触发/录入：flagsChanged（keycode 63 + SecondaryFn 位）。
+//     触发是抬起裁决（2026-11-30 契约）：按下只开手势窗口，松开时若窗口内
+//     夹过任何键（主键/其他修饰键/按下时已有修饰符）则静默放弃不触发——
+//     Fn+F1 调亮度这类系统组合不再误触听写；代价是面板出现在松开瞬间
 //   - Esc 中止录音、捕获模式录制（keyDown 预览 / keyUp 提交，自动重复字段精确去重）
 // 吞键政策（2026-11-10 用户拍板"绑定即独占"）：**只吞已注册组合**（听写/粘贴键的精确
 // 修饰符+键码命中，按下与配套抬起），返回 NULL = 事件不再到达前台应用与下游监听者。
@@ -15,6 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter};
 
+use super::fn_gesture;
 use super::should_handle;
 
 unsafe extern "C" {
@@ -90,21 +94,18 @@ pub const MOD_CTRL: u64 = 1 << 18;
 pub const MOD_OPTION: u64 = 1 << 19;
 pub const MOD_COMMAND: u64 = 1 << 20;
 const MOD_ALL: u64 = MOD_SHIFT | MOD_CTRL | MOD_OPTION | MOD_COMMAND;
-const FN_FLAG: u64 = 1 << 23;
 
 pub const K_ESCAPE: u16 = 53;
 pub const K_BACKSPACE: u16 = 51;
-const K_FN: i64 = 63; // flagsChanged 事件里 Fn 自带的键码
 pub const K_CTX_MENU: u16 = 110; // 探针实测：状态可见但无事件（fn_listener 轮询兜底）
 
 // 匹配集：编译后的 (修饰符位, 键码)。register_all 全量热替换，无变化时是空操作。
 static DICTATION: Mutex<Vec<(u64, u16)>> = Mutex::new(Vec::new());
 static FN_ON: AtomicBool = AtomicBool::new(false);
 static CAPTURING: AtomicBool = AtomicBool::new(false);
-// 捕获辅助态：待 keyUp 提交的组合 + "Fn 按住期间夹过主键"标记
+// 捕获辅助态：待 keyUp 提交的组合（Fn 手势状态机在 fn_gesture.rs）
 static PENDING: AtomicU16 = AtomicU16::new(0);
 static PENDING_COMBO: Mutex<Option<String>> = Mutex::new(None);
-static MAIN_SEEN: AtomicBool = AtomicBool::new(false);
 static TAP_PORT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 // 当前 tap 线程的 runloop（撤销看门狗停它用；0 = tap 未运行）
 static TAP_RUNLOOP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -218,22 +219,24 @@ extern "C" fn on_event(
 }
 
 fn handle_flags_changed(app: &AppHandle, keycode: i64, flags: u64) {
-    if keycode != K_FN {
-        return;
-    }
-    let fn_down = flags & FN_FLAG != 0;
-
-    if fn_down {
-        MAIN_SEEN.store(false, Ordering::Relaxed); // 新手势清零
-        if !capturing() && FN_ON.load(Ordering::Relaxed) && should_handle() {
-            dispatch_toggle(app);
+    use fn_gesture::Outcome;
+    match fn_gesture::on_flags_changed(keycode, flags) {
+        Outcome::OtherModifier | Outcome::Press => {}
+        Outcome::CleanRelease => {
+            // 捕获态：录入 Fn 令牌（原行为不变）
+            if capturing() {
+                let _ = app.emit("hotkey-captured", serde_json::json!({ "key": "Fn" }));
+            } else if FN_ON.load(Ordering::Relaxed) && should_handle() {
+                tap_log("Fn 手势：单按，触发（抬起裁决）");
+                dispatch_toggle(app);
+            }
         }
-        return;
-    }
-
-    // Fn 抬起：捕获态且全程无主键、无其他修饰符 = 录入 Fn 令牌
-    if capturing() && flags & MOD_ALL == 0 && !MAIN_SEEN.load(Ordering::Relaxed) {
-        let _ = app.emit("hotkey-captured", serde_json::json!({ "key": "Fn" }));
+        Outcome::PollutedRelease => {
+            // 静默放弃、不吞任何键。只看 FN_ON 不碰防抖（免得污染手势吃掉 300ms 窗口）
+            if !capturing() && FN_ON.load(Ordering::Relaxed) {
+                tap_log("Fn 手势：夹键污染，放弃");
+            }
+        }
     }
 }
 
@@ -243,9 +246,10 @@ fn handle_key_down(app: &AppHandle, kc: u16, flags: u64) -> bool {
         return false; // 键码 0 防御性丢弃（历史上是鼠标点击混进来的"幽灵键"；见 MASK 注释）
     }
     if is_modifier_keycode(kc) {
-        // Fn+修饰键手势不算"Fn 单独按"（否则按 Fn+Shift、先松 Shift 再松 Fn 会误录成裸 Fn）
-        if capturing() {
-            MAIN_SEEN.store(true, Ordering::Relaxed);
+        // Fn+修饰键手势不算"Fn 单独按"（否则按 Fn+Shift、先松 Shift 再松 Fn 会误录成裸 Fn）。
+        // 修饰键正常走 flagsChanged 通道，这里的 keyDown 分支是双保险
+        if capturing() || fn_gesture::fn_held() {
+            fn_gesture::mark_main_seen();
         }
         return false;
     }
@@ -264,7 +268,7 @@ fn handle_key_down(app: &AppHandle, kc: u16, flags: u64) -> bool {
                 let _ = app.emit("hotkey-captured", serde_json::json!({ "key": "ContextMenu" }));
             }
             _ if super::key_name(kc).is_some() => {
-                MAIN_SEEN.store(true, Ordering::Relaxed); // Fn 组合手势 disarm 标记
+                fn_gesture::mark_main_seen(); // Fn 组合手势 disarm 标记
                 let name = combo_name(flags & MOD_ALL, kc);
                 let _ = app.emit("hotkey-preview", serde_json::json!({ "key": name }));
                 PENDING.store(kc, Ordering::Relaxed);
@@ -279,6 +283,13 @@ fn handle_key_down(app: &AppHandle, kc: u16, flags: u64) -> bool {
             }
         }
         return false; // 录制期一律放行（用户在录入新键，原样到达输入框）
+    }
+
+    // Fn 手势窗口内按下任何主键（含 Esc、含注册组合键）= 夹键污染，
+    // 松开 Fn 时不再触发。注册组合匹配在后面照走：Fn+⌥Space 时 ⌥Space
+    // 仍按自己的语义触发并吞键，两套判定互不干扰
+    if fn_gesture::fn_held() {
+        fn_gesture::mark_main_seen();
     }
 
     // Esc 中止录音（进行中才动）。读无锁相位镜像而非 SharedState——
@@ -440,4 +451,7 @@ mod tests {
         // 恢复全局集（尽力而为，防污染其他用例）
         set_dictation(saved_d.unwrap_or_default(), false);
     }
+
+
+
 }

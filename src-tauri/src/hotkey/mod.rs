@@ -1,6 +1,7 @@
 // 快捷键模块：方言字符串 -> (修饰符位, 键码) 的编译 + 匹配集发布。
 // 一切按键事件走 tap（CGEventTap，见 tap.rs）；
 // "Fn" 是特殊令牌（flagsChanged 触发）、Menu 键(110) 由 fn_listener 状态轮询兜底。
+pub mod fn_gesture;
 pub mod fn_listener;
 pub mod tap;
 
