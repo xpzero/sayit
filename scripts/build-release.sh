@@ -14,6 +14,19 @@ cd "$(dirname "$0")/.."
 
 say() { printf '%s\n' "$*"; }
 
+# release 产物固定身份重签（2026-12-25：本地重装即死根因之一）：
+# ad-hoc 签名的 DR 只认 CDHash，每次构建 TCC 面前都是"新 App"，辅助功能授权
+# 随构建失效（tap 创建死循环）。固定身份「Sayit Dev」DR 锚定证书，授权跨构建存活。
+# 身份缺失时打警告照常交付（不挡发布；但本地安装后需去系统设置勾一次辅助功能）。
+resign() {
+  if codesign --force -s "Sayit Dev" "src-tauri/target/release/bundle/macos/Sayit.app" 2>/dev/null; then
+    say "  已用「Sayit Dev」重签（TCC 授权跨构建存活）"
+  else
+    say "  ⚠ 证书「Sayit Dev」不在钥匙串——ad-hoc 交付，重装后需重勾辅助功能"
+    say "    （导入：security import /tmp/sayit-dev.p12 -k ~/Library/Keychains/login.keychain-db -P sayit-dev-tmp -T /usr/bin/codesign）"
+  fi
+}
+
 detach_stale() {
   hdiutil info 2>/dev/null | awk '
     /image-path/ { keep = tolower($0) ~ /sayit/; next }
@@ -37,6 +50,7 @@ if ! pnpm tauri build -b app,dmg; then
   pnpm tauri build -b app,dmg
 fi
 
-say "[3/3] 产物"
+say "[3/3] 重签与产物"
+resign
 ls -d src-tauri/target/release/bundle/macos/*.app 2>/dev/null || true
 ls src-tauri/target/release/bundle/dmg/*.dmg 2>/dev/null || true
