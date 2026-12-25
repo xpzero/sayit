@@ -74,8 +74,13 @@ pub fn ax_trusted_with_prompt() -> bool {
 
 /// 系统辅助功能授权弹窗是否在屏：弹窗由独立小进程 universalaccessauthalert 渲染
 /// （AXIsProcessTrustedWithOptions 的 prompt，或系统对"申请过又撤销"App 的自动重现）。
-/// 它在跑 = 弹窗在屏（或刚被关、进程短暂存活）。libproc 枚举进程名前缀匹配——
-/// p_comm 截断到 16 字节，"universalaccessauthalert" 只剩 "universalaccessa"
+/// 系统自带授权弹窗是否在屏。真弹窗进程名是 universalaccessauthalert；
+/// 必须避开三个常驻同名前缀进程（2026-12-25 实测 proc_name 规则推翻旧注释）：
+///   - universalaccessd（系统守护，永远在跑——旧前缀 universalaccess 的误报真凶，
+///     曾导致重装后永不弹授权窗、tap 死循环）
+///   - universalAccessAuthWarn（常驻告警器，大小写不同）
+///   - UniversalControl（大写 U）
+/// 匹配用 17 字节小写前缀 universalaccessauth：精确覆盖 alert、全部避开上述三者
 #[cfg(target_os = "macos")]
 pub fn ax_prompt_showing() -> bool {
     // proc_listallpids/proc_name 在 libSystem（无独立 libproc tbd，#[link] 反而链接失败）
@@ -96,7 +101,7 @@ pub fn ax_prompt_showing() -> bool {
             let mut buf = [0u8; 256];
             if proc_name(pid, buf.as_mut_ptr().cast(), 256) > 0 {
                 if let Ok(name) = std::ffi::CStr::from_bytes_until_nul(&buf) {
-                    if name.to_bytes().starts_with(b"universalaccess") {
+                    if name.to_bytes().starts_with(b"universalaccessauth") {
                         return true;
                     }
                 }
